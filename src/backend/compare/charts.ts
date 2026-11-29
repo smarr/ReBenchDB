@@ -232,6 +232,40 @@ export function createCanvas(settings: CanvasSettings): ChartJSNodeCanvas {
   return canvas;
 }
 
+type AxisType = 'linear' | 'logarithmic';
+
+/** Always suggest a range where 1 is in the middle. We assume small changes. */
+function getAxisRange(axisType: AxisType) {
+  if (axisType === 'logarithmic') {
+    return { type: 'logarithmic' as const, suggestedMin: 0.5, suggestedMax: 2 };
+  }
+  return { type: 'linear' as const, suggestedMin: 0, suggestedMax: 2 };
+}
+
+/**
+ * Try to get labels that look nice on log scale.
+ * Basically, 1, 2, 5, and their powers of 10.
+ */
+export function formatLogTick(value: number | string): string {
+  const v = Number(value);
+  const magnitude = Math.pow(10, Math.floor(Math.log10(v)));
+  const mantissa = Math.round(v / magnitude);
+  if (Math.abs(v / magnitude - mantissa) > 1e-9) {
+    return '';
+  }
+  if (mantissa === 1 || mantissa === 2 || mantissa === 5) {
+    return String(Number(v.toPrecision(1)));
+  }
+  return '';
+}
+
+function getAxisTickOptions(axisType: AxisType) {
+  if (axisType === 'logarithmic') {
+    return { maxRotation: 0, callback: formatLogTick };
+  }
+  return {};
+}
+
 async function renderDataOnCanvas(
   canvas: ChartJSNodeCanvas,
   title: string | null,
@@ -241,7 +275,8 @@ async function renderDataOnCanvas(
   showYAxisLabels = true,
   fontSize = 12,
   tickLength = 4,
-  conversionFn = toDataSetWithFastSlowBackground
+  conversionFn = toDataSetWithFastSlowBackground,
+  xAxisType: AxisType = 'linear'
 ): Promise<Buffer> {
   const plotTypeConst =
     plotType === 'boxplot' ? ('boxplot' as const) : ('violin' as const);
@@ -261,8 +296,7 @@ async function renderDataOnCanvas(
       } as any,
       scales: {
         x: {
-          suggestedMin: 0,
-          suggestedMax: 2,
+          ...getAxisRange(xAxisType),
           border: { display: false },
           grid: {
             drawOnChartArea: false,
@@ -274,7 +308,8 @@ async function renderDataOnCanvas(
           ticks: {
             font: {
               size: fontSize
-            }
+            },
+            ...getAxisTickOptions(xAxisType)
           }
         },
         y: {
@@ -307,7 +342,8 @@ export async function renderOverviewComparison(
   data: ChangeData,
   outputType: 'svg' | 'png' = 'png',
   plotType: 'boxplot' | 'violin' = 'boxplot',
-  conversionFn = toDataSetWithFastSlowBackground
+  conversionFn = toDataSetWithFastSlowBackground,
+  xAxisType: AxisType = 'linear'
 ): Promise<Buffer> {
   const chartJSNodeCanvas = createCanvas({
     height: calculatePlotHeight(title, data),
@@ -325,7 +361,8 @@ export async function renderOverviewComparison(
     undefined,
     undefined,
     undefined,
-    conversionFn
+    conversionFn,
+    xAxisType
   );
 }
 
@@ -369,7 +406,8 @@ export async function renderOverviewPlot(
     plotData,
     'svg',
     'boxplot',
-    (data: ChangeData) => toDataSetWithExeColors(data, exeColors)
+    (data: ChangeData) => toDataSetWithExeColors(data, exeColors),
+    'logarithmic'
   );
   writeFileSync(absolutePath, svg);
 
@@ -402,7 +440,8 @@ export async function renderInlinePlot(
     isAcrossVersions
       ? toDataSetWithBaseChangeBackground
       : (data: ChangeData) =>
-          toDataSetWithExeColors(data, <string[]>exeColorsArray)
+          toDataSetWithExeColors(data, <string[]>exeColorsArray),
+    isAcrossVersions ? 'linear' : 'logarithmic'
   );
   const inlinePlotUrl = `${plotName}-${plotId}.svg`;
   writeFileSync(`${outputFolder}/${inlinePlotUrl}`, buffer);
