@@ -9,6 +9,7 @@ import {
 import { robustPath } from '../../../src/backend/util.js';
 import {
   createCanvas,
+  formatLogTick,
   renderInlinePlot,
   renderOverviewPlots
 } from '../../../src/backend/compare/charts.js';
@@ -233,5 +234,33 @@ describe('renderInlinePlot()', () => {
     expect(name).toEqual('inline-1.svg');
 
     expect(name).toBeIdenticalSvgFiles(outputFolder, getResultPath(name), 2);
+  });
+});
+
+describe('formatLogTick()', () => {
+  it('should label 1, 2, and 5 times powers of ten', () => {
+    expect(
+      [0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 100].map(formatLogTick)
+    ).toEqual(['0.1', '0.2', '0.5', '1', '2', '5', '10', '20', '50', '100']);
+  });
+
+  it('should not label other ticks', () => {
+    expect([0.3, 0.6, 0.8, 3, 4, 6, 7, 9, 30, 80].map(formatLogTick)).toEqual([
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      ''
+    ]);
+  });
+
+  it('should not label values that are not on a tick', () => {
+    expect(formatLogTick(1.5)).toEqual('');
+    expect(formatLogTick(2.0000001)).toEqual('');
   });
 });
