@@ -682,7 +682,7 @@ export async function calculateAllChangeStatisticsAndInlinePlots(
       for (const bench of suiteWithBench.benchmarks.values()) {
         await yieldToEventLoopPeriodically();
         const result = await calculateChangeStatsForBenchmark(
-          bench,
+          { ...bench, measurements: [...bench.measurements] },
           hasProfiles,
           base,
           change,
@@ -761,7 +761,7 @@ export async function calculateAcrossExesStatsAndAllPlots(
   byExeSuiteBench: ResultsByExeSuiteBenchmark,
   suitesWithMultipleExecutors: string[],
   hasProfiles: HasProfile | null,
-  changeOffset: number,
+  change: string,
   criteria: Map<string, ComparisonStatsWithUnit>,
   outputFolder: string,
   plotName: string
@@ -789,7 +789,7 @@ export async function calculateAcrossExesStatsAndAllPlots(
       const result = await calculateAcrossExesStatsForBenchmark(
         results,
         hasProfiles,
-        changeOffset,
+        change,
         criteria,
         lastPlotId,
         outputFolder,
@@ -823,10 +823,18 @@ export async function calculateAcrossExesStatsAndAllPlots(
   return result;
 }
 
+function getRunSettingsAndCriterionKey(m: Measurements): string {
+  const rs = m.runSettings;
+  return (
+    `${m.envId}|${rs.varValue}|${rs.cores}|${rs.inputSize}|` +
+    `${rs.extraArgs}|${m.criterion.name}`
+  );
+}
+
 export async function calculateAcrossExesStatsForBenchmark(
   results: ProcessedResult[],
   hasProfiles: HasProfile | null,
-  changeOffset: number,
+  change: string,
   perCriteria: Map<string, ComparisonStatsWithUnit>,
   lastPlotId: number,
   outputFolder: string,
@@ -845,35 +853,54 @@ export async function calculateAcrossExesStatsForBenchmark(
   const exes = new Set<string>();
   for (const result of results) {
     exes.add(result.exe);
-    // make sure we have the expected structure
-    assertBasicPropertiesOfSortedMeasurements(result, 0, 1);
   }
 
   const exesArr = [...exes];
 
   assert(exes.size === results.length, 'We expect a single result per exe');
 
-  const count = countVariantsAndDropMissing(results[0], '', '');
+  const changeMeasurements = results.map((result) =>
+    result.measurements
+      .filter((m) => change.startsWith(m.commitId))
+      .sort(compareToSortForSinglePassChangeStats)
+  );
+
+  const changeMeasurementsByKey = changeMeasurements.map((ms) => {
+    const byKey = new Map<string, Measurements>();
+    for (const m of ms) {
+      const key = getRunSettingsAndCriterionKey(m);
+      if (!byKey.has(key)) {
+        byKey.set(key, m);
+      }
+    }
+    return byKey;
+  });
+
+  const count = countVariantsAndDropMissing(
+    {
+      ...results[0],
+      measurements: [...results[0].measurements].sort(
+        compareToSortForSinglePassChangeStats
+      )
+    },
+    '',
+    ''
+  );
 
   // the measurements may still mix different run ids
   // since we assume the same set of criteria for all results,
-  // we iterate over the pairs of base/change
-  const iterM = results[0].measurements;
-  for (let i = 0; i < iterM.length; i += 2) {
-    const criterion = iterM[i + changeOffset].criterion.name;
+  // we iterate over the measurements of the baseline exe
+  const iterM = changeMeasurements[0];
+  for (let i = 0; i < iterM.length; i += 1) {
+    const criterion = iterM[i].criterion.name;
 
     const values: number[][] = [];
 
-    for (const result of results) {
-      if (
-        result.measurements &&
-        result.measurements[i + changeOffset] &&
-        result.measurements[i + changeOffset].criterion.name === criterion
-      ) {
-        const sorted = flattenedAndSortedValues(
-          result.measurements[i + changeOffset].values
-        );
-        values.push(sorted);
+    const key = getRunSettingsAndCriterionKey(iterM[i]);
+    for (const byKey of changeMeasurementsByKey) {
+      const m = byKey.get(key);
+      if (m) {
+        values.push(flattenedAndSortedValues(m.values));
       } else {
         values.push([0]);
       }
@@ -884,7 +911,7 @@ export async function calculateAcrossExesStatsForBenchmark(
     const row = addOrGetCompareStatsRow(
       resultStats,
       count,
-      results[0].measurements[i + changeOffset],
+      iterM[i],
       results[0],
       hasProfiles
     );
@@ -1208,7 +1235,7 @@ export async function calculateAllStatisticsAndRenderPlots(
     byExeSuiteBench,
     suitesWithMultipleExecutors,
     hasProfiles,
-    changeOffset,
+    change,
     criteriaAcrossExes,
     reportOutputFolder,
     inlinePlotName + '-exe'

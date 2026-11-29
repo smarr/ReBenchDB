@@ -18,6 +18,7 @@ import {
   allExesAreTheSame,
   arrangeChangeDataForChart,
   calculateAllChangeStatisticsAndInlinePlots,
+  calculateAllStatisticsAndRenderPlots,
   calculateChangeStatsForBenchmark,
   compareStringOrNull,
   compareToSortForSinglePassChangeStats,
@@ -1177,5 +1178,133 @@ describe('groupDataBySuiteAndBenchmark()', () => {
       'TruffleSOM-native-interp-ast',
       'TruffleSOM-native-interp-bc'
     ]);
+  });
+});
+
+describe('calculateAllStatisticsAndRenderPlots() across executors', () => {
+  const outputFolder = robustPath(
+    '../tests/data/actual-results/stats-data-prep'
+  );
+
+  /**
+   * Create rows with one run per exe and benchmark, one trial per commit.
+   */
+  function makeRun(
+    exe: string,
+    bench: string,
+    runid: number,
+    commitid: string,
+    value: number,
+    inputsize: string | null = null
+  ): MeasurementData {
+    return makeMeasurementData({
+      exe,
+      bench,
+      runid,
+      commitid,
+      inputsize,
+      trialid: runid * 10 + (commitid.startsWith('a') ? 1 : 2),
+      cmdline: `${bench} ${exe} s ${inputsize}`,
+      values: [value, value, value]
+    });
+  }
+
+  async function getExeStats(
+    rows: MeasurementData[],
+    base = 'a',
+    change = 'b'
+  ) {
+    rows.sort((a, b) => a.runid - b.runid || a.trialid - b.trialid);
+    const results = collateMeasurements(rows);
+    const stats = await calculateAllStatisticsAndRenderPlots(
+      results,
+      ['s'],
+      null,
+      base,
+      change,
+      'exe-missing-base',
+      outputFolder,
+      'inline-exe-missing-base'
+    );
+
+    const byBench = new Map<string, Map<string, [number, number]>>();
+    for (const row of stats.acrossExes.get('s')?.benchmarks || []) {
+      const byExe = new Map<string, [number, number]>();
+      for (const e of row.exeStats || []) {
+        byExe.set(e.exeName, [
+          e.criteria.total.median,
+          e.criteria.total.change_m
+        ]);
+      }
+      byBench.set(row.benchId.b + (row.benchId.i || ''), byExe);
+    }
+    return byBench;
+  }
+
+  it('should compare exes if base commit lacks data for one exe', async () => {
+    const byBench = await getExeStats([
+      makeRun('e1', 'b1', 1, 'a', 10),
+      makeRun('e1', 'b1', 1, 'b', 10),
+      makeRun('e2', 'b1', 2, 'a', 20),
+      makeRun('e2', 'b1', 2, 'b', 20),
+
+      makeRun('e1', 'b2', 3, 'a', 10),
+      makeRun('e1', 'b2', 3, 'b', 10),
+      // e2 has no data for b2 on the base commit
+      makeRun('e2', 'b2', 4, 'b', 30)
+    ]);
+
+    expect(byBench.get('b1')?.get('e2')).toEqual([20, 1]);
+    expect(byBench.get('b2')?.get('e1')).toEqual([10, 0]);
+    expect(byBench.get('b2')?.get('e2')).toEqual([30, 2]);
+  });
+
+  it('should compare exes when base commit lacks data for all', async () => {
+    const byBench = await getExeStats([
+      makeRun('e1', 'b1', 1, 'a', 10),
+      makeRun('e1', 'b1', 1, 'b', 10),
+      makeRun('e2', 'b1', 2, 'a', 20),
+      makeRun('e2', 'b1', 2, 'b', 20),
+
+      // b2 is new, and only has data on the change commit
+      makeRun('e1', 'b2', 3, 'b', 10),
+      makeRun('e2', 'b2', 4, 'b', 40)
+    ]);
+
+    expect(byBench.get('b1')?.get('e2')).toEqual([20, 1]);
+    expect(byBench.get('b2')?.get('e1')).toEqual([10, 0]);
+    expect(byBench.get('b2')?.get('e2')).toEqual([40, 3]);
+  });
+
+  it('should match the run settings of exes, not their position', async () => {
+    const byBench = await getExeStats([
+      makeRun('e1', 'b1', 1, 'a', 10, '1'),
+      makeRun('e1', 'b1', 1, 'b', 10, '1'),
+      makeRun('e1', 'b1', 2, 'a', 100, '2'),
+      makeRun('e1', 'b1', 2, 'b', 100, '2'),
+
+      // e2 only has data for input size 2
+      makeRun('e2', 'b1', 3, 'a', 200, '2'),
+      makeRun('e2', 'b1', 3, 'b', 200, '2')
+    ]);
+
+    expect(byBench.get('b11')?.get('e2')).toEqual([0, -1]);
+    expect(byBench.get('b12')?.get('e2')).toEqual([200, 1]);
+  });
+
+  it('should match exes when commit ids are shortened in data', async () => {
+    const byBench = await getExeStats(
+      [
+        makeRun('e1', 'b1', 1, 'a1', 10),
+        makeRun('e1', 'b1', 1, 'b2', 10),
+        makeRun('e2', 'b1', 2, 'a1', 20),
+        makeRun('e2', 'b1', 2, 'b2', 20)
+      ],
+      'a1c3d4e5',
+      'b2f6a7b8'
+    );
+
+    expect(byBench.get('b1')?.get('e1')).toEqual([10, 0]);
+    expect(byBench.get('b1')?.get('e2')).toEqual([20, 1]);
   });
 });
