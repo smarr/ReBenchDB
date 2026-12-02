@@ -37,8 +37,8 @@ CREATE TABLE Criterion (
 -- ReBenchDB is meant to keep data for multiple experiments.
 CREATE TABLE Project (
   id serial primary key,
-  name varchar unique,
-  slug varchar unique,
+  name varchar,
+  slug varchar,
   description text,
   logo varchar,
   showChanges bool DEFAULT true,
@@ -51,8 +51,18 @@ CREATE TABLE Project (
   -- the bases for comparisons that we generate when a experiment is completed
   baseBranch varchar,
 
-  namespaceId int NOT NULL -- foreign key is added below
+  namespaceId int NOT NULL,
+
+  -- Projects require an API key to be set in order to submit data
+  -- Except if they were created before the migration
+  requiresApiKey bool NOT NULL DEFAULT true,
+  apiKey varchar unique CHECK (apiKey ~ '^rdbp_[0-9a-f]{64}$'),
+
+  unique (namespaceId, name)
 );
+
+CREATE UNIQUE INDEX project_namespaceid_lower_slug_key
+  ON Project (namespaceId, lower(slug));
 
 -- Identifies the specific state of the source, the code, on which
 -- an experiment and its measurements are based.
@@ -202,46 +212,53 @@ CREATE TABLE Timeline (
   foreign key (criterion) references Criterion (id)
 );
 
--- User Accounts
-CREATE TABLE UserAccount (
-  id serial primary key,
-  userName varchar unique, -- has to be a valid `slug`
-  email varchar unique,
-  passwordHash varchar,
-  apiToken char(64) NULL,
-  createdAt timestamp with time zone DEFAULT now(),
-  isActive bool NOT NULL DEFAULT true -- deactivated users cannot log in
-);
-
-CREATE TABLE UserGroup (
-  id serial primary key,
-  groupName varchar unique, -- has to be a valid `slug`
-  description text,
-  createdAt timestamp with time zone DEFAULT now(),
-  createdBy int REFERENCES UserAccount (id)
-);
-
 -- A Namespace is either a user account or user group, and ensures that
 -- there are no name collisions between users and groups.
 CREATE TABLE Namespace (
   id serial primary key,
-  name varchar unique NOT NULL, -- has to be a valid `slug`
-  type char(1) CHECK (type IN ('u', 'g')),
-  accountId int NULL REFERENCES UserAccount (id),
-  groupId int NULL REFERENCES UserGroup (id),
+  name varchar NOT NULL CHECK (name ~ '^[0-9a-zA-Z-]+$'), -- has to be a valid `slug`
+  type char(1) NOT NULL CHECK (type IN ('u', 'g')),
+  apiKey varchar unique CHECK (apiKey ~ '^rdbn_[0-9a-f]{64}$'),
 
-  CONSTRAINT eitherAccountOrGroup CHECK (
-    (accountId IS NOT NULL AND groupId IS     NULL AND type = 'u') OR
-    (accountId IS     NULL AND groupId IS NOT NULL AND type = 'g')
-  )
+  -- lets UserAccount and UserGroup reference the id together with the type
+  unique (id, type)
+);
+
+CREATE UNIQUE INDEX namespace_lower_name_key ON Namespace (lower(name));
+
+-- User Accounts
+CREATE TABLE UserAccount (
+  id int primary key,
+  type char(1) NOT NULL DEFAULT 'u' CHECK (type = 'u'),
+  email varchar unique,
+  passwordHash varchar,
+  createdAt timestamp with time zone DEFAULT now(),
+  isActive bool NOT NULL DEFAULT true, -- deactivated users cannot log in
+
+  foreign key (id, type) references Namespace (id, type)
+);
+
+CREATE TABLE UserGroup (
+  id int primary key,
+  type char(1) NOT NULL DEFAULT 'g' CHECK (type = 'g'),
+  description text,
+  createdAt timestamp with time zone DEFAULT now(),
+  createdBy int REFERENCES UserAccount (id),
+
+  foreign key (id, type) references Namespace (id, type)
+);
+
+CREATE TYPE groupRole AS ENUM ('member', 'admin');
+
+CREATE TABLE GroupMembership (
+  groupId int REFERENCES UserGroup (id),
+  accountId int REFERENCES UserAccount (id),
+  role groupRole NOT NULL,
+  primary key (groupId, accountId)
 );
 
 ALTER TABLE Project
   ADD FOREIGN KEY (namespaceId) REFERENCES Namespace (id);
-ALTER TABLE UserAccount
-  ADD COLUMN namespaceId int REFERENCES Namespace (id);
-ALTER TABLE UserGroup
-  ADD COLUMN namespaceId int REFERENCES Namespace (id);
 
 CREATE TYPE projectRole AS ENUM ('view', 'edit', 'owner');
 
@@ -252,24 +269,22 @@ CREATE TABLE ProjectPermissions (
   PRIMARY KEY (projectId, namespaceId)
 );
 
--- The admin account owns the legacy group.
--- Because Authentication is not yet implemented, the admin account has no password hash, so it cannot log in.
-INSERT INTO UserAccount (userName) VALUES ('admin');
-INSERT INTO Namespace (name, type, accountId)
-  SELECT userName, 'u', id FROM UserAccount WHERE userName = 'admin';
-UPDATE UserAccount
-  SET namespaceId = (SELECT id FROM Namespace WHERE name = 'admin')
-  WHERE userName = 'admin';
+-- The admin account owns the legacy group
+INSERT INTO Namespace (name, type) VALUES ('admin', 'u');
+INSERT INTO UserAccount (id)
+  SELECT id FROM Namespace WHERE name = 'admin';
 
--- Old projects that were created before users and groups existed belong to the legacy group.
-INSERT INTO UserGroup (groupName, description, createdBy)
-  SELECT 'legacy', 'Projects created before users and groups existed', id
-  FROM UserAccount WHERE userName = 'admin';
-INSERT INTO Namespace (name, type, groupId)
-  SELECT groupName, 'g', id FROM UserGroup WHERE groupName = 'legacy';
-UPDATE UserGroup
-  SET namespaceId = (SELECT id FROM Namespace WHERE name = 'legacy')
-  WHERE groupName = 'legacy';
+INSERT INTO Namespace (name, type) VALUES ('legacy', 'g');
+INSERT INTO UserGroup (id, description, createdBy)
+  SELECT legacy.id, 'Projects created before users and groups existed',
+         admin.id
+    FROM Namespace legacy, Namespace admin
+   WHERE legacy.name = 'legacy' AND admin.name = 'admin';
+INSERT INTO GroupMembership (groupId, accountId, role)
+  SELECT g.id, g.createdBy, 'admin'
+    FROM UserGroup g
+    JOIN Namespace n ON n.id = g.id
+   WHERE n.name = 'legacy';
 
 -- Used by ReBenchDB's perf-tracker, for self-performance tracking
 CREATE PROCEDURE recordAdditionalMeasurement(

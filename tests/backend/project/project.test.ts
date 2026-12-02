@@ -19,6 +19,8 @@ describe('renderProjectDataPage', () => {
       githubnotification: false,
       basebranch: 'base',
       namespaceid: 1,
+      requiresapikey: true,
+      apikey: null,
       namespacename: 'legacy'
     };
 

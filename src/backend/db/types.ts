@@ -73,6 +73,8 @@ export interface Project {
   githubnotification: boolean;
   basebranch: string;
   namespaceid: number;
+  requiresapikey: boolean;
+  apikey: string | null;
   namespacename: string;
 }
 
