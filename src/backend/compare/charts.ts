@@ -261,7 +261,7 @@ export function formatLogTick(value: number | string): string {
 
 function getAxisTickOptions(axisType: AxisType) {
   if (axisType === 'logarithmic') {
-    return { maxRotation: 0, callback: formatLogTick };
+    return { maxRotation: 0, callback: formatLogTick, autoSkip: false };
   }
   return {};
 }
